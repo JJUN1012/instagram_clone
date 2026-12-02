@@ -16,5 +16,13 @@ SELECT user_id, user_username, user_name, user_password FROM user WHERE user_use
 -- name: insert_session
 INSERT INTO session (session_id, user_id, session_expires_at) VALUES (%s, %s, %s);
 
+-- name: refresh_session
+UPDATE session
+SET session_expires_at = GREATEST(session_expires_at, %s)
+WHERE session_id = %s AND session_expires_at > %s;
+
 -- name: delete_session
 DELETE FROM session WHERE session_id = %s;
+
+-- name: delete_expired_sessions
+DELETE FROM session WHERE session_expires_at <= %s;
