@@ -1,9 +1,10 @@
 import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from app.database import get_db, load_query
+from app.sessions import SESSION_LIFETIME, set_session_cookie
 
 router = APIRouter(prefix="/api/v1")
 
@@ -30,11 +31,21 @@ def get_current_user(request: Request, db=Depends(get_db)):
     if not session_id:
         return None
 
-    cursor = db.cursor(dictionary=True)
-    cursor.execute(load_query("auth.sql", "get_session_user"), (session_id,))
-    row = cursor.fetchone()
-    if not row or row["session_expires_at"] < datetime.now():
-        return None
+    with db.cursor(dictionary=True) as cursor:
+        cursor.execute(load_query("auth.sql", "get_session_user"), (session_id,))
+        row = cursor.fetchone()
+        now = datetime.now()
+        if not row or row["session_expires_at"] <= now:
+            return None
+
+        expires_at = now + SESSION_LIFETIME
+        cursor.execute(
+            load_query("auth.sql", "refresh_session"),
+            (expires_at, session_id, now),
+        )
+    db.commit()
+    row["session_expires_at"] = max(row["session_expires_at"], expires_at)
+    request.state.refreshed_session_id = session_id
     return row
 
 
@@ -85,7 +96,7 @@ def login(data: LoginRequest, response: Response, db=Depends(get_db)):
         }
 
     session_id = secrets.token_hex(32)
-    expires_at = datetime.now() + timedelta(days=30)
+    expires_at = datetime.now() + SESSION_LIFETIME
 
     cursor.execute(
         load_query("auth.sql", "insert_session"),
@@ -93,13 +104,7 @@ def login(data: LoginRequest, response: Response, db=Depends(get_db)):
     )
     db.commit()
 
-    response.set_cookie(
-        key="session_id",
-        value=session_id,
-        httponly=True,
-        max_age=30 * 24 * 60 * 60,
-        samesite="lax",
-    )
+    set_session_cookie(response, session_id)
     return {
         "success": True,
         "redirect_url": "/timeline",

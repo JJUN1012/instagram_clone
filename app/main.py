@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -5,8 +7,32 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from app.routers import auth, interactions, posts, users
 from app.routers.auth import get_current_user
+from app.sessions import run_session_cleanup, set_session_cookie
 
-app = FastAPI(title="Instagram Clone")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    stop = asyncio.Event()
+    cleanup_task = asyncio.create_task(run_session_cleanup(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        await cleanup_task
+
+
+app = FastAPI(title="Instagram Clone", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def refresh_session_cookie(request: Request, call_next):
+    response = await call_next(request)
+    session_id = getattr(request.state, "refreshed_session_id", None)
+    if session_id:
+        # Apply to the final response, including templates and redirects.
+        set_session_cookie(response, session_id)
+    return response
+
 
 BASE_DIR = Path(__file__).resolve().parent
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="frontend_assets")
